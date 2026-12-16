@@ -1,0 +1,6 @@
+# Python runtime dependencies for ClipStudio backend.
+# (FFmpeg/FFprobe must be installed separately and available on PATH.)
+fastapi>=0.110
+uvicorn>=0.29
+faster-whisper>=1.0
+numpy>=1.24
