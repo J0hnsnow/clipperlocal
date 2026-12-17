@@ -39,6 +39,7 @@ export default function App() {
   const [toast, setToast] = useState(null)
   const [youtubeUrl, setYoutubeUrl] = useState('')
   const youtubeUrlRef = useRef(null)
+  const [lastDownloadedVideo, setLastDownloadedVideo] = useState(null)
 
   const videoRef = useRef(null)
   const previewRef = useRef(null)
@@ -131,12 +132,14 @@ export default function App() {
         showToast(j.error || 'Export failed.', 'error')
       }
     } else if (j.kind === 'youtube_download') {
-      await refreshSession()
       if (j.status === 'succeeded') {
         const r = j.result || {}
         if (r.ok) {
           const name = r.filename || r.path || 'video'
-          showToast(`YouTube video downloaded and selected: ${name}`, 'success')
+          showToast(`YouTube video downloaded and saved: ${name}`, 'success')
+          // Store the downloaded video info without auto-switching session.
+          // User can click "Use this video" in the welcome panel to navigate.
+          setLastDownloadedVideo(r)
         } else {
           showToast(`Download complete but could not select: ${r.error || 'unknown error'}`, 'error')
         }
@@ -472,6 +475,29 @@ export default function App() {
                 {suggestBusy ? 'Downloading…' : 'Download & Select'}
               </button>
               {suggestBusy && <span className="muted small">Starting background job…</span>}
+            </div>
+          )}
+          {lastDownloadedVideo && (
+            <div className="welcome-list" style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+              <div className="mini-label">Recently downloaded</div>
+              <div style={{ marginBottom: 8 }}>
+                <h4>{lastDownloadedVideo.title || 'Unknown title'}</h4>
+                <p className="muted small">Duration: {lastDownloadedVideo.duration ? `${Math.round(lastDownloadedVideo.duration / 60)}:${String(Math.round(lastDownloadedVideo.duration) % 60).padStart(2, '0')} min` : 'Unknown duration'}</p>
+              </div>
+              <button
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                onClick={() => selectVideo(lastDownloadedVideo.path)}
+              >
+                Use this video
+              </button>
+              <button
+                className="btn"
+                style={{ width: '100%', marginTop: 8 }}
+                onClick={() => setLastDownloadedVideo(null)}
+              >
+                Skip — continue browsing
+              </button>
             </div>
           )}
           <div style={{ marginTop: 16 }}>

@@ -157,19 +157,9 @@ def download_youtube(req: YouTubeDownloadRequest) -> dict:
                                               progress_cb=progress_cb,
                                               cancel_check=job.check_cancel)
             job.log(f"Downloaded: {result['filename']}")
-            try:
-                resolved, notice = resolve_source_path(result["path"])
-                probe = media.probe_media(resolved)
-                state = store.open_source(resolved, result["path"], notice, probe)
-            except (SourceError, MediaError) as exc:
-                job.log(f"Downloaded but could not select as source: {exc}")
-                return {
-                    "ok": False,
-                    "error": f"Downloaded but could not be selected: {exc}",
-                    "path": result["path"],
-                    "filename": result["filename"],
-                }
-            job.log(f"Video selected: {result['filename']}")
+            # Do NOT auto-select as source — the frontend will show a
+            # "Recently downloaded" section with a "Use this video" button
+            # that the user can click to select the video explicitly.
             return {
                 "ok": True,
                 "path": result["path"],
@@ -183,7 +173,10 @@ def download_youtube(req: YouTubeDownloadRequest) -> dict:
             raise youtube.YouTubeError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             job.log(f"Download failed: {exc}")
-            raise exc
+            return {
+                "ok": False,
+                "error": f"Download failed: {exc}",
+            }
 
     try:
         job = jobs.start("youtube_download", target)
