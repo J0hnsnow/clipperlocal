@@ -453,16 +453,18 @@ def _first_audio_params(source_probe: dict) -> tuple[int | None, int | None]:
 
 
 def build_export_command(source: Path, temp_out: Path, start: float, duration: float,
-                          audio_params: tuple[int | None, int | None] | None = None) -> list[str]:
+                           audio_params: tuple[int | None, int | None] | None = None,
+                           include_original_audio: bool = False) -> list[str]:
     """Build the FFmpeg argument list.
 
     * first original video stream mapped explicitly
-    * first original audio stream mapped explicitly when present (``-map 0:a:0?``)
-    * no audio filters, no replacement audio, no ``-an``
+    * when ``include_original_audio`` is True, the first original audio stream is
+      mapped explicitly (``-map 0:a:0?``) and ``audio_params`` is used to pin the
+      sample rate / channel count so post-export comparison is consistent.
+    * when ``include_original_audio`` is False (the default) ``-an`` is added so
+      no audio stream is carried into the exported video — silent video by default.
     * source is only read
-    * when ``audio_params`` is given, the export audio is pinned to the source's
-      sample rate / channel count so the post-export audio comparison against the
-      source segment is consistent (same decode path for both sides).
+    * audio_params is only honoured when ``include_original_audio`` is True.
     """
     cmd = [
         config.FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error",
@@ -471,17 +473,20 @@ def build_export_command(source: Path, temp_out: Path, start: float, duration: f
         "-i", str(source),
         "-t", f"{duration:.3f}",
         "-map", "0:v:0",
-        "-map", "0:a:0?",
     ]
-    if audio_params is not None:
-        sr, ch = audio_params
-        if sr:
-            cmd += ["-ar", str(sr)]
-        if ch:
-            cmd += ["-ac", str(ch)]
+    if include_original_audio:
+        cmd += ["-map", "0:a:0?"]
+        if audio_params is not None:
+            sr, ch = audio_params
+            if sr:
+                cmd += ["-ar", str(sr)]
+            if ch:
+                cmd += ["-ac", str(ch)]
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    else:
+        cmd += ["-an"]
     cmd += [
         "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         "-f", "mp4",
         str(temp_out),
@@ -505,6 +510,7 @@ def export_clip(
     progress_cb: Optional[Callable[[float], None]] = None,
     allow_overwrite: bool = False,
     source_probe: Optional[dict] = None,
+    include_original_audio: bool = False,
 ) -> dict:
     """Export [start, end] from ``source`` to ``final_path`` and verify audio.
 
@@ -529,9 +535,9 @@ def export_clip(
     if duration <= 0:
         raise MediaError("Clip duration must be positive.")
 
-    audio_params = _first_audio_params(src_probe_before)
+    audio_params = _first_audio_params(src_probe_before) if include_original_audio else None
     temp_path = final_path.with_name(f"{final_path.stem}.{uuid.uuid4().hex[:8]}.partial.mp4")
-    cmd = build_export_command(source, temp_path, start, duration, audio_params=audio_params)
+    cmd = build_export_command(source, temp_path, start, duration, audio_params=audio_params, include_original_audio=include_original_audio)
     started = time.time()
     tail: list[str] = []
 
@@ -576,7 +582,7 @@ def export_clip(
         raise MediaError(f"FFmpeg failed to export the clip (exit code {returncode}): {detail}")
 
     # ---- Post-export verification -----------------------------------------
-    verification = verify_export(source, temp_path, src_probe_before, stat_before, start, duration)
+    verification = verify_export(source, temp_path, src_probe_before, stat_before, start, duration, include_original_audio=include_original_audio)
     verification["ffmpeg_command"] = cmd
     verification["export_seconds"] = round(time.time() - started, 2)
 
@@ -594,10 +600,11 @@ def export_clip(
         _safe_unlink(temp_path)
         raise FileExistsError(str(final_path))
     os.replace(temp_path, final_path)
+    audio_corr = (verification.get("audio") or {}).get("correlation")
     log.info(
         "Export OK: %s (%.2fs, %.2f MB) audio_correlation=%s",
         final_path, verification["clip"]["duration"],
-        final_path.stat().st_size / 1_048_576, verification["audio"]["correlation"],
+        final_path.stat().st_size / 1_048_576, audio_corr,
     )
     return {
         "output_path": str(final_path),
@@ -621,8 +628,13 @@ def verify_export(
     source_stat_before: dict,
     start: float,
     requested_duration: float,
+    include_original_audio: bool = False,
 ) -> dict:
-    """Verify that the exported clip contains the original audio stream."""
+    """Verify the exported clip.
+    * ``include_original_audio=False`` (default): clip must contain no audio stream
+      (silent export). The ``no audio in exported clip`` check enforces this.
+    * ``include_original_audio=True``: the exported clip should contain the original
+      audio stream from the source, and audio content comparison is performed."""
     checks: list[dict] = []
     result: dict = {"ok": False, "checks": checks}
 
@@ -657,27 +669,35 @@ def verify_export(
     add("clip duration matches requested range", dur_ok,
         f"requested {requested_duration:.2f}s, got {clip_dur:.2f}s (tolerance ±{dur_tol:.2f}s)")
 
-    if has_src_audio:
-        add("audio stream preserved", len(clip_audio) == 1,
-            f"source has {len(src_audio)} audio stream(s); clip has {len(clip_audio)}")
-        if clip_audio:
-            a = clip_audio[0]
-            audio_dur = a.get("duration") or clip_dur
-            audio_tol = max(0.35, 0.03 * requested_duration)
-            audio_dur_ok = abs(float(audio_dur) - clip_dur) <= audio_tol
-            result["clip_audio_duration"] = round(float(audio_dur), 3)
-            add("audio duration consistent with clip", audio_dur_ok,
-                f"audio {float(audio_dur):.2f}s vs video {clip_dur:.2f}s (tolerance ±{audio_tol:.2f}s)")
-            add("no extra audio streams introduced", clip_probe.get("audio_stream_count", 0) == 1,
-                "exactly one audio stream (mapped from source 0:a:0)")
-            src_a = src_audio[0]
-            add("audio codec compatibility", a.get("codec") == "aac",
-                f"source audio {src_a.get('codec')} {src_a.get('sample_rate')}Hz "
-                f"{src_a.get('channels')}ch -> clip audio {a.get('codec')} {a.get('sample_rate')}Hz {a.get('channels')}ch")
+    if include_original_audio:
+        if has_src_audio:
+            add("audio stream preserved", len(clip_audio) == 1,
+                f"source has {len(src_audio)} audio stream(s); clip has {len(clip_audio)}")
+            if clip_audio:
+                a = clip_audio[0]
+                audio_dur = a.get("duration") or clip_dur
+                audio_tol = max(0.35, 0.03 * requested_duration)
+                audio_dur_ok = abs(float(audio_dur) - clip_dur) <= audio_tol
+                result["clip_audio_duration"] = round(float(audio_dur), 3)
+                add("audio duration consistent with clip", audio_dur_ok,
+                    f"audio {float(audio_dur):.2f}s vs video {clip_dur:.2f}s (tolerance ±{audio_tol:.2f}s)")
+                add("no extra audio streams introduced", clip_probe.get("audio_stream_count", 0) == 1,
+                    "exactly one audio stream (mapped from source 0:a:0)")
+                src_a = src_audio[0]
+                add("audio codec compatibility", a.get("codec") == "aac",
+                    f"source audio {src_a.get('codec')} {src_a.get('sample_rate')}Hz "
+                    f"{src_a.get('channels')}ch -> clip audio {a.get('codec')} {a.get('sample_rate')}Hz {a.get('channels')}ch")
+        else:
+            add("no audio in clip for silent source", len(clip_audio) == 0,
+                "source has no audio stream; clip must not contain an audio stream")
+            result["note"] = "Source video has no audio stream. No audio was added to the export."
     else:
-        add("no audio invented for silent source", len(clip_audio) == 0,
-            "source has no audio stream; clip must not contain an audio stream")
-        result["note"] = "Source video has no audio stream. No audio was added to the export."
+        add("no audio in exported clip", len(clip_audio) == 0,
+            f"source has_audio={has_src_audio}; clip has {len(clip_audio)} audio stream(s) — silent export by default")
+        if has_src_audio:
+            result["note"] = "Source video has audio stream(s). No audio was carried into the export (silent by default)."
+        else:
+            result["note"] = "Source video has no audio stream. No audio was added to the export."
 
     # Original audio content comparison
     audio_cmp = {"checked": False}
