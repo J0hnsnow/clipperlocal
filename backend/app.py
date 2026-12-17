@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, config, media, transcription
+from . import __version__, config, media, transcription, youtube
 from .jobs import Job, JobManager
 from .logging_setup import get_logger
 from .media import (
@@ -22,7 +22,7 @@ from .media import (
     SourceError,
     resolve_source_path,
 )
-from .models import ClipUpdate, ExportRequest, SelectVideoRequest, TranscribeRequest
+from .models import ClipUpdate, ExportRequest, SelectVideoRequest, TranscribeRequest, YouTubeDownloadRequest
 from .state import SessionStore
 from .suggestions import suggest_clips
 
@@ -70,6 +70,7 @@ def health() -> dict:
         "python": platform.python_version(),
         "ffmpeg_available": tools["ffmpeg_available"],
         "ffprobe_available": tools["ffprobe_available"],
+        "yt_dlp_available": tools["yt_dlp_available"],
         "ffmpeg_path": tools["ffmpeg"],
         "ffprobe_path": tools["ffprobe"],
         "whisper_available": wh_ok,
@@ -125,6 +126,71 @@ def select_video(req: SelectVideoRequest) -> dict:
         _err(400, str(exc))
     state = store.open_source(resolved, req.path.strip(), notice, probe)
     return {"state": state, "notice": notice}
+
+
+@app.post("/api/youtube/download")
+def download_youtube(req: YouTubeDownloadRequest) -> dict:
+    url = (req.url or "").strip()
+    if not url:
+        _err(400, "Please provide a YouTube URL.")
+    if not config.tool_status()["yt_dlp_available"]:
+        _err(500, "yt-dlp is not installed. Install it with: python -m pip install yt-dlp")
+    try:
+        youtube.parse_youtube_url(url)
+    except youtube.YouTubeError as exc:
+        _err(400, str(exc))
+    if jobs.active_job():
+        _err(409, "A processing task is running. Wait for it to finish before downloading.")
+
+    out_dir = youtube.DOWNLOAD_FOLDER
+
+    def target(job: Job) -> dict:
+        job.log(f"Downloading YouTube video: {url}")
+        try:
+            job.check_cancel()
+
+            def progress_cb(pct: float, detail_text: str) -> None:
+                job.update(progress=pct, stage="Downloading YouTube video",
+                           detail=detail_text)
+
+            result = youtube.download_youtube(url, out_dir=out_dir,
+                                              progress_cb=progress_cb,
+                                              cancel_check=job.check_cancel)
+            job.log(f"Downloaded: {result['filename']}")
+            try:
+                resolved, notice = resolve_source_path(result["path"])
+                probe = media.probe_media(resolved)
+                state = store.open_source(resolved, result["path"], notice, probe)
+            except (SourceError, MediaError) as exc:
+                job.log(f"Downloaded but could not select as source: {exc}")
+                return {
+                    "ok": False,
+                    "error": f"Downloaded but could not be selected: {exc}",
+                    "path": result["path"],
+                    "filename": result["filename"],
+                }
+            job.log(f"Video selected: {result['filename']}")
+            return {
+                "ok": True,
+                "path": result["path"],
+                "filename": result["filename"],
+                "title": result.get("title"),
+                "duration": result.get("duration"),
+                "video_stream_count": result.get("video_stream_count"),
+                "audio_stream_count": result.get("audio_stream_count"),
+            }
+        except youtube.YouTubeError as exc:
+            raise youtube.YouTubeError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            job.log(f"Download failed: {exc}")
+            raise exc
+
+    try:
+        job = jobs.start("youtube_download", target)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("YouTube download start failed")
+        _err(500, f"Could not start download: {exc}")
+    return {"job_id": job.id, "url": url}
 
 
 # --------------------------------------------------------------------------- #

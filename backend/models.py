@@ -31,3 +31,7 @@ class ClipUpdate(BaseModel):
 class ExportRequest(BaseModel):
     on_conflict: Literal["ask", "overwrite", "unique"] = "ask"
     include_original_audio: bool = False
+
+
+class YouTubeDownloadRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=500)

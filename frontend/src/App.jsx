@@ -37,6 +37,8 @@ export default function App() {
   const [suggestBusy, setSuggestBusy] = useState(false)
   const [selectingPath, setSelectingPath] = useState(null)
   const [toast, setToast] = useState(null)
+  const [youtubeUrl, setYoutubeUrl] = useState('')
+  const youtubeUrlRef = useRef(null)
 
   const videoRef = useRef(null)
   const previewRef = useRef(null)
@@ -128,6 +130,19 @@ export default function App() {
       } else if (j.status === 'failed') {
         showToast(j.error || 'Export failed.', 'error')
       }
+    } else if (j.kind === 'youtube_download') {
+      await refreshSession()
+      if (j.status === 'succeeded') {
+        const r = j.result || {}
+        if (r.ok) {
+          const name = r.filename || r.path || 'video'
+          showToast(`YouTube video downloaded and selected: ${name}`, 'success')
+        } else {
+          showToast(`Download complete but could not select: ${r.error || 'unknown error'}`, 'error')
+        }
+      } else if (j.status === 'failed') {
+        showToast(j.error || 'YouTube download failed.', 'error')
+      }
     }
   }, [refreshSession, showToast])
 
@@ -185,6 +200,22 @@ export default function App() {
       setSelectingPath(null)
     }
   }, [showToast])
+
+  // ---- YouTube download -------------------------------------------------------------
+  const downloadYoutube = useCallback(async () => {
+    if (!youtubeUrl.trim()) return
+    setSuggestBusy(true)
+    try {
+      const res = await post('/api/youtube/download', { url: youtubeUrl.trim() })
+      setYoutubeUrl('')
+      setJob({ id: res.job_id, kind: 'youtube_download', status: 'queued', progress: 0, stage: 'Starting download…', detail: '', logs: [] })
+      showToast('YouTube download started in background.', 'info')
+    } catch (e) {
+      showToast(e.message || 'Could not start YouTube download.', 'error')
+    } finally {
+      setSuggestBusy(false)
+    }
+  }, [youtubeUrl, showToast])
 
   // ---- Transcription -------------------------------------------------------------
   const startTranscribe = useCallback(async () => {
@@ -418,6 +449,29 @@ export default function App() {
                   <span className="picker-size muted">{fmtBytes(c.size)}</span>
                 </button>
               ))}
+            </div>
+          )}
+          {health && health.yt_dlp_available && (
+            <div className="welcome-list" style={{ marginTop: 12 }}>
+              <div className="mini-label">Paste a YouTube link</div>
+              <div style={{ marginBottom: 8 }}>
+                <input
+                  type="text"
+                  ref={inputRef => { youtubeUrlRef.current = inputRef; }}
+                  value={youtubeUrl}
+                  onChange={(e) => setYoutubeUrl(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  className="input-youtube"
+                />
+              </div>
+              <button
+                className="btn btn-primary"
+                onClick={() => downloadYoutube()}
+                disabled={!!selectingPath || !youtubeUrl.trim()}
+              >
+                {suggestBusy ? 'Downloading…' : 'Download & Select'}
+              </button>
+              {suggestBusy && <span className="muted small">Starting background job…</span>}
             </div>
           )}
           <div style={{ marginTop: 16 }}>

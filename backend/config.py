@@ -90,7 +90,16 @@ def tool_status() -> dict:
         "ffprobe": FFPROBE,
         "ffmpeg_available": bool(FFMPEG) and Path(FFMPEG).exists(),
         "ffprobe_available": bool(FFPROBE) and Path(FFPROBE).exists(),
+        "yt_dlp_available": _yt_dlp_available(),
     }
+
+
+def _yt_dlp_available() -> bool:
+    try:
+        import yt_dlp  # noqa: F401
+        return True
+    except Exception:  # pragma: no cover
+        return False
 
 
 def whisper_available() -> tuple[bool, str | None]:
