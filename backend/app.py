@@ -509,6 +509,7 @@ def start_export(req: ExportRequest):
                     progress_cb=progress_cb,
                     allow_overwrite=allow_overwrite,
                     source_probe=source_probe,
+                    include_original_audio=req.include_original_audio,
                 )
                 item.update({
                     "ok": True,
