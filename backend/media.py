@@ -510,7 +510,7 @@ def export_clip(
     progress_cb: Optional[Callable[[float], None]] = None,
     allow_overwrite: bool = False,
     source_probe: Optional[dict] = None,
-    include_original_audio: bool = False,
+    include_original_audio: bool = True,
 ) -> dict:
     """Export [start, end] from ``source`` to ``final_path`` and verify audio.
 
